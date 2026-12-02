@@ -65,22 +65,37 @@ function Interview() {
 
   // Play question using backend-generated ElevenLabs audio
   const playQuestion = async (text) => {
-    try {
-      if (!text) return;
-      setIsSpeaking(true);
+  if (!text) return;
 
-      const res = await axios.post(`${import.meta.env.VITE_BACKEND_URL}/tts`, { text });
-      const base64 = res.data.audio;
-      const audioSrc = `data:audio/mpeg;base64,${base64}`;
-      const audio = new Audio(audioSrc);
+  let audio;
 
-      audio.onended = () => setIsSpeaking(false);
-      await audio.play();
-    } catch (err) {
-      console.error("Error playing TTS audio:", err);
+  try {
+    setIsSpeaking(true);
+
+    const res = await axios.post(
+      `${import.meta.env.VITE_BACKEND_URL}/tts`,
+      { text }
+    );
+
+    const base64 = res.data.audio;
+    const audioSrc = `data:audio/mpeg;base64,${base64}`;
+
+    audio = new Audio(audioSrc);
+
+    audio.onended = () => setIsSpeaking(false);
+
+    audio.onerror = () => {
+      console.error("Audio playback failed");
       setIsSpeaking(false);
-    }
-  };
+    };
+
+    await audio.play();
+
+  } catch (err) {
+    console.error("Error playing TTS audio:", err);
+    setIsSpeaking(false);
+  }
+};
 
   const handleNext = async () => {
     stopRecording();

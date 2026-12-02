@@ -1,57 +1,193 @@
-const { GoogleGenerativeAI } = require("@google/generative-ai");
+
+const path = require("path");
+
+require("dotenv").config({
+  path: path.resolve(__dirname, "../.env")
+});
+
+const Groq = require("groq-sdk");
 const Interview = require("../module/interview");
-const axios = require("axios")
 
-require("dotenv").config(); // Make sure this is called before accessing process.env
+// ==========================================
+// GROQ CONFIGURATION
+// ==========================================
 
-const genAI = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY);
+const groq = process.env.GROQ_API_KEY
+  ? new Groq({
+      apiKey: process.env.GROQ_API_KEY
+    })
+  : null;
 
-module.exports.generate = async (req, res) => {
+const GROQ_MODEL =
+  process.env.GROQ_MODEL || "openai/gpt-oss-120b";
 
-  const { type, role, experience, techStack, questionCount } = req.body.formData;
-  const userId = req.user._id; // Assuming req.user is set by authUser middleware
+// ==========================================
+// GROQ AI GENERATOR
+// ==========================================
 
-  if(!type || !role || !experience|| !techStack || !questionCount || !userId) {
-    return res.status(400).json({ success: false, error: "All fields are required." });
+const generateWithGroq = async (prompt) => {
+  if (!groq) {
+    throw new Error(
+      "Groq API key missing. Check Backend/.env file."
+    );
   }
 
-  const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash-001" });
+  const completion = await groq.chat.completions.create({
+    model: GROQ_MODEL,
+    messages: [
+      {
+        role: "system",
+        content: `
+You are an expert technical interviewer and interview evaluator.
+Follow all instructions carefully.
+When JSON is requested, return valid JSON only.
+Do not include markdown or extra explanations.
+        `
+      },
+      {
+        role: "user",
+        content: prompt
+      }
+    ]
+  });
 
-  const prompt = `Prepare questions for a job interview.
-                  The job role is ${role}.
-                  The job experience  is ${experience} year.
-                  The tech stack used in the job is ${techStack}.
-                  The focus between behavioral and technical questions should lean towards: ${type}.
-                  The amount of questions required is ${questionCount}.
-                  Please return  questions and also generate there answer , without any additional text.
-                  The questions are going to be read by a voice assistant so do not use "/" or "*" or any other special characters which might break the voice system.
-                  Return the questions and answer formatted like this:
-                  Return a JSON object ONLY in this format:
+  const text = completion.choices?.[0]?.message?.content;
 
-                {
-                     "questions": ["Question 1","Question 2", ...],
-                      "answers": ["Answer 1","Answer 2", ...]
-                }
-                  
+  if (!text || !text.trim()) {
+    throw new Error("Groq returned an empty response.");
+  }
 
-                  Thank you! <3`;
+  return text;
+};
+
+// ==========================================
+// JSON PARSER
+// ==========================================
+
+const parseAIResponse = (text) => {
+  if (!text || typeof text !== "string") {
+    throw new Error("AI response is empty.");
+  }
+
+  const cleanText = text
+    .replace(/```json/gi, "")
+    .replace(/```/g, "")
+    .trim();
+
+  const match = cleanText.match(/\{[\s\S]*\}/);
+
+  if (!match) {
+    throw new Error("Groq returned invalid JSON.");
+  }
 
   try {
-    const result = await model.generateContent(prompt);
-    const rawText = result.response.candidates[0].content.parts[0].text;
-    let cleanText = rawText.replace(/```json/g, "").replace(/```/g, "").trim();
-    const data = JSON.parse(cleanText);
+    return JSON.parse(match[0]);
+  } catch (error) {
+    throw new Error("Failed to parse Groq JSON response.");
+  }
+};
+
+// ==========================================
+// GENERATE INTERVIEW
+// ==========================================
+
+module.exports.generate = async (req, res) => {
+  try {
+    console.log("Generating interview using Groq...");
+
+    const {
+      type,
+      role,
+      experience,
+      techStack,
+      questionCount
+    } = req.body.formData || {};
+
+    const userId = req.user?._id;
+    const count = Number(questionCount);
+
+    if (
+      !type ||
+      !role ||
+      experience === undefined ||
+      experience === null ||
+      !techStack ||
+      !Number.isInteger(count) ||
+      count < 1 ||
+      count > 30 ||
+      !userId
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: "All fields are required."
+      });
+    }
+
+    const prompt = `
+You are an expert technical interviewer.
+
+Generate interview questions using these details:
+
+Job Role: ${role}
+Experience: ${experience} years
+Tech Stack: ${techStack}
+Interview Type: ${type}
+Question Count: ${count}
+
+Generate exactly ${count} interview questions
+and their corresponding ideal answers.
+
+Return ONLY valid JSON in this format:
+
+{
+  "questions": [
+    "Question 1",
+    "Question 2"
+  ],
+  "answers": [
+    "Answer 1",
+    "Answer 2"
+  ]
+}
+
+Rules:
+1. Generate exactly ${count} questions.
+2. Every question must have one corresponding answer.
+3. Match the candidate's experience level.
+4. Questions must be relevant to the job role.
+5. Answers must be technically accurate.
+6. Use simple and understandable language.
+7. Avoid unnecessary special characters.
+8. Do not include Markdown.
+9. Return valid JSON only.
+`;
+
+    const aiText = await generateWithGroq(prompt);
+    const data = parseAIResponse(aiText);
+
     const questions = data.questions;
     const aiAnswers = data.answers;
-    console.log(questions,aiAnswers)
+
+    if (
+      !Array.isArray(questions) ||
+      !Array.isArray(aiAnswers) ||
+      questions.length !== count ||
+      aiAnswers.length !== count ||
+      !questions.every(q => typeof q === "string") ||
+      !aiAnswers.every(a => typeof a === "string")
+    ) {
+      throw new Error(
+        "Invalid questions or answers returned by Groq."
+      );
+    }
 
     const interview = new Interview({
       userId,
       role,
-      level:experience,
+      level: experience,
       techStack,
       type,
-      amount:questionCount,
+      amount: count,
       questions,
       aiAnswers,
       createdAt: new Date(),
@@ -60,161 +196,310 @@ module.exports.generate = async (req, res) => {
 
     await interview.save();
 
-res.status(201).json({success: true, message: "Interview questions saved successfully.", questions,interviewId:interview._id});
+    console.log("Interview generated successfully using Groq.");
+
+    return res.status(201).json({
+      success: true,
+      message: "Interview questions generated successfully.",
+      questions,
+      interviewId: interview._id,
+      provider: "Groq"
+    });
 
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ success: false, error: error.message });
+    console.error("Generate Interview Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      error: error.message || "Failed to generate interview."
+    });
   }
 };
 
-// Example: add answer to existing interview
-module.exports.saved = async (req,res) => {
-  
-    try {
-    const { userId, answer } = req.body;
-    if(!userId || !answer){
-      res.status(201).json("all field required");
-    }
-    
-    // Find the latest interview of this user that is not finalized
-    const interview = await Interview.findOne({ userId, finalized:false}).sort({ createdAt: -1 });
-    
-    if (!interview) return res.status(404).json({ error: "Interview not found" });
+// ==========================================
+// SAVE ANSWER
+// ==========================================
 
-    // Push the answer into the answers array
+module.exports.saved = async (req, res) => {
+  try {
+    const { userId, answer } = req.body;
+
+    if (
+      !userId ||
+      answer === undefined ||
+      answer === null
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: "User ID and answer are required."
+      });
+    }
+
+    const interview = await Interview.findOne({
+      userId,
+      finalized: false
+    }).sort({
+      createdAt: -1
+    });
+
+    if (!interview) {
+      return res.status(404).json({
+        success: false,
+        error: "Interview not found."
+      });
+    }
+
+    if (!Array.isArray(interview.answers)) {
+      interview.answers = [];
+    }
+
     interview.answers.push(answer);
+
     await interview.save();
 
-    res.status(201).json({ success: true, message: "Answer saved" });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Failed to save answer" });
+    return res.status(200).json({
+      success: true,
+      message: "Answer saved successfully."
+    });
+
+  } catch (error) {
+    console.error("Save Answer Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      error: error.message || "Failed to save answer."
+    });
   }
-   
-}
+};
 
-module.exports.evalution = async (req,res) =>{
-try {
-    const { userId, questions, answers, interviewId } = req.body;
+// ==========================================
+// EVALUATE INTERVIEW
+// ==========================================
 
-    // 🧩 Input validation
-    if (!interviewId || !userId || !questions || !answers || questions.length !== answers.length) {
-      return res.status(400).json({ error: "Invalid input" });
+module.exports.evalution = async (req, res) => {
+  try {
+    const {
+      userId,
+      questions,
+      answers,
+      interviewId
+    } = req.body;
+
+    if (
+      !interviewId ||
+      !userId ||
+      !Array.isArray(questions) ||
+      !Array.isArray(answers) ||
+      questions.length === 0 ||
+      questions.length !== answers.length
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid evaluation input."
+      });
     }
 
-    // 🔹 Gemini AI model
-    const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash-001" });
+    const existingInterview = await Interview.findOne({
+      _id: interviewId,
+      userId
+    });
 
-    // 🧠 Prompt
+    if (!existingInterview) {
+      return res.status(404).json({
+        success: false,
+        error: "Interview not found."
+      });
+    }
+
+    if (existingInterview.finalized) {
+      return res.status(400).json({
+        success: false,
+        error: "This interview has already been evaluated."
+      });
+    }
+
     const prompt = `
-You are an interview evaluator. Here are the questions and the user's answers:
-${questions.map((q, i) => `Q${i + 1}: ${q}\nA${i + 1}: ${answers[i]}`).join("\n")}
+You are an expert technical interview evaluator.
 
-Evaluate each answer from 0 to 10 based on clarity, completeness, relevance, and confidence.
-Provide a short feedback for each question.
-Also provide an overall score out of 100 and overall feedback.
-Return ONLY a pure JSON object like this (no extra text or explanation):
+Evaluate the candidate's answers honestly and fairly.
+
+Interview Questions and Candidate Answers:
+
+${questions.map((question, index) => `
+Question ${index + 1}: ${question}
+Candidate Answer ${index + 1}: ${answers[index]}
+`).join("\n")}
+
+Evaluate each answer based on:
+1. Clarity
+2. Completeness
+3. Relevance
+4. Technical accuracy
+5. Confidence
+
+Give each answer a score from 0 to 10.
+Calculate the overall score from 0 to 100.
+
+Return ONLY valid JSON in this format:
 
 {
   "overall_score": 85,
   "overall_feedback": "Good understanding, but needs more depth.",
   "questions": [
-    { "question": "Question text", "answer": "Answer text", "score": 9, "feedback": "Short feedback" }
+    {
+      "question": "Question text",
+      "answer": "Candidate answer",
+      "score": 9,
+      "feedback": "Short feedback"
+    }
   ]
 }
+
+Rules:
+1. Each question score must be between 0 and 10.
+2. Overall score must be between 0 and 100.
+3. Return exactly ${questions.length} question evaluations.
+4. Include feedback for every question.
+5. Evaluate technical accuracy carefully.
+6. Do not award marks for incorrect information.
+7. Give constructive improvement suggestions.
+8. Return valid JSON only.
 `;
 
-    // 🔹 Get AI response
-    const aiResponse = await model.generateContent(prompt);
-    const aiText = aiResponse.response.text();
+    const aiText = await generateWithGroq(prompt);
+    const evaluation = parseAIResponse(aiText);
 
-    // 🧹 Clean AI output
-    let cleanText = aiText
-      .replace(/```json/g, "")
-      .replace(/```/g, "")
-      .replace(/[\u0000-\u001F]+/g, "")
-      .trim();
-
-    const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
-      return res.status(500).json({
-        error: "No JSON object found in AI response",
-        raw: aiText,
-      });
+    if (
+      typeof evaluation.overall_score !== "number" ||
+      !Number.isFinite(evaluation.overall_score) ||
+      !Array.isArray(evaluation.questions) ||
+      evaluation.questions.length !== questions.length
+    ) {
+      throw new Error(
+        "Invalid evaluation returned by Groq."
+      );
     }
 
-    cleanText = jsonMatch[0]
-      .replace(/,\s*}/g, "}")
-      .replace(/,\s*]/g, "]");
+    const questionFeedback = evaluation.questions.map(
+      (item, index) => {
+        const score = Number(item.score);
 
-    // 🧩 Parse JSON
-    let evaluation;
-    try {
-      evaluation = JSON.parse(cleanText);
-      console.log("✅ Parsed Evaluation:", evaluation);
-    } catch (err) {
-      console.error("❌ Still invalid JSON after cleanup:", err);
-      return res.status(500).json({
-        error: "Invalid AI response format after cleanup",
-        raw: cleanText,
-      });
-    }
+        return {
+          question: item.question || questions[index],
+          answer: item.answer || answers[index],
 
+          score: Number.isFinite(score)
+            ? Math.min(10, Math.max(0, score))
+            : 0,
 
+          feedback: item.feedback || ""
+        };
+      }
+    );
 
-    // 🧮 Build questionFeedback array
-    const questionFeedback = (evaluation.questions || []).map((item, index) => ({
-      question: item.question || questions[index],
-      answer: item.answer || answers[index],
-      score: item.score || 0,
-      feedback: item.feedback || "",
-    }));
-
-    // 🔹 Update interview record
-    const updatedInterview = await Interview.findByIdAndUpdate(
-      interviewId,
+    const updatedInterview = await Interview.findOneAndUpdate(
       {
-        score: evaluation.overall_score,
-        feedback: evaluation.overall_feedback,
-        questionFeedback: questionFeedback,
-        finalized: true,
+        _id: interviewId,
+        userId
       },
-      { new: true, runValidators: true }
+      {
+        score: Math.min(
+          100,
+          Math.max(0, evaluation.overall_score)
+        ),
+
+        feedback: evaluation.overall_feedback || "",
+        questionFeedback,
+        finalized: true
+      },
+      {
+        new: true,
+        runValidators: true
+      }
     );
 
     if (!updatedInterview) {
-      return res.status(404).json({ error: "Interview not found" });
+      return res.status(404).json({
+        success: false,
+        error: "Interview not found."
+      });
     }
 
-    res.status(200).json({
-      message: "Interview evaluation updated successfully",
-      interview: updatedInterview,
+    console.log("Interview evaluated successfully using Groq.");
+
+    return res.status(200).json({
+      success: true,
+      message: "Interview evaluation completed successfully.",
+      provider: "Groq",
+      interview: updatedInterview
     });
 
-  } catch (err) {
-    console.error("🔥 Server Error:", err);
-    res.status(500).json({ error: err.message });
+  } catch (error) {
+    console.error("Evaluation Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      error: error.message || "Evaluation failed."
+    });
   }
-}
+};
 
+// ==========================================
+// INTERVIEW HISTORY
+// ==========================================
 
-module.exports.history = async (req,res) =>{
-   try {
-        const userId = req.query; // assuming you are using JWT auth
-        const interviews = await Interview.find({ userId:userId.userId }).sort({ createdAt: -1 });
-        res.json(interviews);
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+module.exports.history = async (req, res) => {
+  try {
+    const userId = req.query.userId;
+
+    if (!userId) {
+      return res.status(400).json({
+        success: false,
+        error: "User ID is required."
+      });
     }
-}
 
-module.exports.interview = async (req,res) =>{
-   try {
-        const interview = await Interview.findById(req.params.id);
-        if (!interview) return res.status(404).json({ error: 'Interview not found' });
-        res.json(interview);
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+    const interviews = await Interview.find({
+      userId
+    }).sort({
+      createdAt: -1
+    });
+
+    return res.status(200).json(interviews);
+
+  } catch (error) {
+    console.error("History Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      error: error.message || "Failed to fetch interview history."
+    });
+  }
+};
+
+// ==========================================
+// GET SINGLE INTERVIEW
+// ==========================================
+
+module.exports.interview = async (req, res) => {
+  try {
+    const interview = await Interview.findById(req.params.id);
+
+    if (!interview) {
+      return res.status(404).json({
+        success: false,
+        error: "Interview not found."
+      });
     }
-}
+
+    return res.status(200).json(interview);
+
+  } catch (error) {
+    console.error("Get Interview Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      error: error.message || "Failed to fetch interview."
+    });
+  }
+};

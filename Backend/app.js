@@ -24,7 +24,7 @@ app.post("/tts",async (req,res)=>{
     if (!text) return res.status(400).json({ error: "Text is required" });
 
     const apiKey = process.env.ELEVEN_LABS_API_KEY;
-    console.log(apiKey)
+
     if (!apiKey) return res.status(500).json({ error: "Missing ElevenLabs API key" });
 
     const voiceId = process.env.VOICE_ID; // Replace with your ElevenLabs voice ID
@@ -52,8 +52,22 @@ app.post("/tts",async (req,res)=>{
      const audioBase64 = Buffer.from(response.data).toString("base64");
     res.json({ audio: audioBase64 });
   } catch (error) {
-    console.error("TTS Error:", error.response?.data || error.message);
-    res.status(500).json({ error: "TTS generation failed" });
+     let errorDetails = error.message;
+
+  if (error.response?.data) {
+    const data = error.response.data;
+
+    errorDetails = Buffer.isBuffer(data)
+      ? data.toString("utf8")
+      : data;
+  }
+
+    console.error("TTS Status:", error.response?.status);
+    console.error("TTS Error:", errorDetails);
+      res.status(500).json({
+    error: "TTS generation failed",
+    details: errorDetails
+  });
   }
 })
 
