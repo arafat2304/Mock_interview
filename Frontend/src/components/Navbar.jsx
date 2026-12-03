@@ -37,7 +37,7 @@ const Navbar = () => {
           <>
             {/* Login Button */}
             <button className="hidden md:block px-5 py-2 rounded-xl bg-transparent border border-blue-400 text-blue-400 hover:bg-blue-400 hover:text-white transition">
-              <a href="/signIn">Login</a>
+              <a href="/signin">Login</a>
             </button>
 
             {/* ✅ Register Button */}
