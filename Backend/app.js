@@ -1,5 +1,7 @@
 const dotenv = require("dotenv");
 dotenv.config();
+console.log("GROQ_API_KEY loaded:", !!process.env.GROQ_API_KEY);
+console.log("GROQ_MODEL:", process.env.GROQ_MODEL);
 const express = require("express");
 const app = express();
 const userRoute = require("./route/user");
